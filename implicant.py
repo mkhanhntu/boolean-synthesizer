@@ -1,6 +1,7 @@
 class Implicant:
     def __init__(self, pattern, minterms):
-        """ Initialize an Implicant with a pattern and a list of minterms. """
+        """ Initialize an Implicant from a pattern such as '01-0' and the minterms it covers
+        (any iterable of ints, e.g. [4, 6] or {4, 6}; stored as a frozenset). """
         self.pattern = pattern
         self.minterms = frozenset(minterms)
         self.is_combined = False
@@ -9,9 +10,13 @@ class Implicant:
     def from_minterm(cls, value, num_vars):
         """ Create an Implicant from a minterm value and the number of variables. """
         if value < 0 or value >= (1 << num_vars):
+            # n variables can represent values from 0 to (2^n - 1)
+            # 1 << n represents 2^n, so raise if value is outside the range 0 to (2^n - 1)
             raise ValueError(f"Minterm value {value} does not fit in {num_vars} bits.")
         
         return cls(format(value, f'0{num_vars}b'), [value])
+            # pattern: format(value, f'0{num_vars}b') gives the binary representation of value, padded with leading zeros to ensure it has num_vars bits
+            # minterms: [value] creates a list containing the single minterm value
     
     def count_ones(self):
         """ Number of '1' characters in the pattern. """

@@ -188,3 +188,10 @@ def minimize(num_vars, minterms, dont_cares, verbose=False):
         "cost": _cost(cover),
         "cost_before": (num_minterms, num_minterms * num_vars),
     }
+
+def to_sop(cover, var_names):
+    """Convert a set of Implicant to a SOP string using the provided variable names."""
+    if not cover:
+        return "0"
+    terms = sorted(cover, key=lambda pi: pi.pattern)
+    return " + ".join(pi.to_expression(var_names) for pi in terms)

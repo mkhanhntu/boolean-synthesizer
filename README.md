@@ -112,8 +112,7 @@ boolean-synthesizer/
 ├── test_qm_solver.py   # tests for prime implicant generation
 ├── test_cover.py       # tests for the cover search and minimize()
 ├── tests/cases.py      # 13 golden cases with hand-verified answers
-├── output/             # generated files
-└── docs/report.md      # project plan, session journal and self-review
+└── output/             # generated files
 ```
 
 ## Testing

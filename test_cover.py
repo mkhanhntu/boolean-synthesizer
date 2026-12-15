@@ -1,12 +1,15 @@
 """
-Tests for Stage 3, Step 4 (find_min_cover) and Step 5 (minimize). Run with either:
+Tests for Stage 3: Step 4 (find_min_cover), Step 5 (minimize)
+and Step 7 (greedy_cover, remove_redundant, node budget, proven_optimal). Run with either:
     python test_cover.py
     python -m pytest test_cover.py      (if you have pytest)
 
-Expected signature in qm_solver.py:
-    find_min_cover(chart) -> collection of Implicant (a set or a list)
-where chart is {minterm: set of Implicant that cover it}, as build_chart makes.
-It must return the cheapest set of PIs that covers every minterm in the chart.
+Expected signature in qm_solver.py (from Step 7 on):
+    find_min_cover(chart, node_budget=200_000) -> (cover, proven_optimal)
+where chart is {minterm: set of Implicant that cover it}, as build_chart makes,
+cover is a collection of Implicant, and proven_optimal is True when the search
+finished inside the budget. With enough budget, cover must be the cheapest set
+of PIs that covers every minterm in the chart.
 Cost is (number of terms, number of literals), compared left to right.
 
 The expected answers come from brute_force_cover() below, which tries every
@@ -31,6 +34,16 @@ try:
 except ImportError:                      # not written yet
     def minimize(num_vars, minterms, dont_cares):
         raise NotImplementedError
+try:
+    from qm_solver import greedy_cover
+except ImportError:                      # not written yet
+    def greedy_cover(chart):
+        raise NotImplementedError
+try:
+    from qm_solver import remove_redundant
+except ImportError:                      # not written yet
+    def remove_redundant(cover, minterms):
+        raise NotImplementedError
 
 
 # ---------- helpers (not part of the solution) ----------
@@ -46,9 +59,24 @@ def cost(patterns):
     return (len(patterns), sum(len(p) - p.count('-') for p in patterns))
 
 
-def run(chart):
+def run(chart, **kwargs):
     """Call the solver and return the set of chosen patterns."""
-    return {pi.pattern for pi in find_min_cover(chart)}
+    result = find_min_cover(chart, **kwargs)
+    assert isinstance(result, tuple) and len(result) == 2, \
+        "find_min_cover should return (cover, proven_optimal)"
+    cover, _ = result
+    return {pi.pattern for pi in cover}
+
+
+def has_redundant_term(chart, patterns):
+    """True if some term could be dropped and the rest would still cover the chart."""
+    by_pattern = {pi.pattern: pi for pis in chart.values() for pi in pis}
+    for p in patterns:
+        others = [by_pattern[q] for q in patterns if q != p]
+        covered = set().union(*(pi.minterms for pi in others)) if others else set()
+        if set(chart) <= covered:
+            return True
+    return False
 
 
 def check_is_cover(chart, patterns):
@@ -233,6 +261,106 @@ def test_minimize_random_against_brute_force():
         expected = brute_force_cover(chart)
         assert r["cost"] == cost(expected), (n, sorted(m), sorted(d), r["cost"], cost(expected))
 
+
+
+
+# ---------- Step 7: scaling ----------
+# Expected in qm_solver.py:
+#   greedy_cover(chart)               -> set of Implicant (fast, valid, maybe not minimal)
+#   remove_redundant(cover, minterms) -> set of Implicant with no term the others cover
+#   find_min_cover(chart, node_budget=200_000) -> (cover, proven_optimal)
+#   minimize(...) result also has the key "proven_optimal"
+
+def by_pattern(chart):
+    return {pi.pattern: pi for pis in chart.values() for pi in pis}
+
+
+def test_greedy_empty_chart():
+    assert set(greedy_cover({})) == set()
+
+
+def test_greedy_is_a_cover():
+    for case in CASES:
+        n = len(case["vars"])
+        chart = make_chart(n, case["minterms"], case["dont_cares"])
+        pats = {pi.pattern for pi in greedy_cover(chart)}
+        check_is_cover(chart, pats)
+
+
+def test_greedy_falls_into_the_trap():
+    # Why Step 4 exists: greedy is valid but not minimal on case 4
+    chart = make_chart(4, [3, 6, 7, 8, 10, 11, 12, 13, 15])
+    pats = {pi.pattern for pi in greedy_cover(chart)}
+    check_is_cover(chart, pats)
+    assert cost(pats) >= (4, 11), cost(pats)
+
+
+def test_remove_redundant_drops_spare_term():
+    chart = make_chart(4, [0, 1, 2, 5, 6, 7, 8, 9, 10, 14], [4, 15])
+    pis = by_pattern(chart)
+    padded = {pis['-00-'], pis['01--'], pis['--10'], pis['-0-0']}   # -0-0 is spare
+    pats = {pi.pattern for pi in remove_redundant(padded, set(chart))}
+    assert pats == {'-00-', '01--', '--10'}, sorted(pats)
+
+
+def test_remove_redundant_keeps_needed_terms():
+    chart = make_chart(4, [0, 1, 2, 5, 6, 7, 8, 9, 10, 14], [4, 15])
+    pis = by_pattern(chart)
+    cover = {pis['-00-'], pis['01--'], pis['--10']}
+    pats = {pi.pattern for pi in remove_redundant(cover, set(chart))}
+    assert pats == {'-00-', '01--', '--10'}, sorted(pats)
+
+
+def test_remove_redundant_random():
+    rng = random.Random(2107)
+    for _ in range(60):
+        n = rng.randint(3, 5)
+        m = [x for x in range(2 ** n) if rng.random() < 0.5]
+        chart = make_chart(n, m)
+        everything = {pi for pis in chart.values() for pi in pis}     # all PIs: very redundant
+        pats = {pi.pattern for pi in remove_redundant(everything, set(chart))}
+        check_is_cover(chart, pats)
+        assert not has_redundant_term(chart, pats), (n, sorted(m), sorted(pats))
+
+
+def test_proven_optimal_on_small_charts():
+    chart = make_chart(4, [3, 6, 7, 8, 10, 11, 12, 13, 15])
+    cover, proven = find_min_cover(chart)
+    assert proven is True, proven
+
+
+def test_tiny_budget_still_gives_a_good_cover():
+    # With a budget of 1 node the search cannot finish: proven_optimal must be False,
+    # but the cover must still be valid, no worse than greedy and without spare terms
+    chart = make_chart(4, [3, 6, 7, 8, 10, 11, 12, 13, 15])
+    cover, proven = find_min_cover(chart, node_budget=1)
+    pats = {pi.pattern for pi in cover}
+    assert proven is False, proven
+    check_is_cover(chart, pats)
+    assert not has_redundant_term(chart, pats), sorted(pats)
+    greedy = {pi.pattern for pi in greedy_cover(chart)}
+    assert cost(pats) <= cost(greedy), (cost(pats), cost(greedy))
+
+
+def test_minimize_reports_proven_optimal():
+    for case in CASES:
+        n = len(case["vars"])
+        r = solve(n, case["minterms"], case["dont_cares"])
+        assert r.get("proven_optimal") is True, (case["name"], r.get("proven_optimal"))
+
+
+def test_speed_8_variables():
+    import time
+    rng = random.Random(8)
+    m = [x for x in range(2 ** 8) if rng.random() < 0.5]
+    start = time.perf_counter()
+    r = solve(8, m)
+    elapsed = time.perf_counter() - start
+    chart = make_chart(8, m)
+    pats = {pi.pattern for pi in r["cover"]}
+    check_is_cover(chart, pats)
+    assert not has_redundant_term(chart, pats), "spare term in the cover"
+    assert elapsed < 5.0, f"took {elapsed:.2f} s (target: under 5 s)"
 
 
 def _imp(pattern, minterms):

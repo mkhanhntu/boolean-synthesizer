@@ -114,39 +114,89 @@ def _cost(cover):
     return len(cover), sum(pi.num_literals() for pi in cover)
 
 
-def find_min_cover(chart):
-    """
-    Return the cheapest set of PIs that covers every minterm in chart.
+def to_sop(cover, var_names):
+    """Convert a set of Implicant to a SOP string using the provided variable names."""
+    if not cover:
+        return "0"
+    terms = sorted(cover, key=lambda pi: pi.pattern)
+    return " + ".join(pi.to_expression(var_names) for pi in terms)
 
-    Exact branch-and-bound search: branch on the uncovered minterm with the
-    fewest PIs, and abandon any partial cover that already costs at least as
-    much as the best complete cover found so far. The chart is not modified.
-    """
-    best_cover = set()
-    best_cost = (float('inf'), float('inf'))     # worse than any real cost
 
-    def search(uncovered, chosen):
-        nonlocal best_cover, best_cost
-        # Adding a PI only raises the cost, so this branch cannot win
+def greedy_cover(chart):
+    """
+    Fast cover, not always minimal: repeatedly take the PI that covers
+    the most still-uncovered minterms.
+    """
+    uncovered = set(chart)
+    cover = set()
+
+    while uncovered:
+        # find the PI that covers the most uncovered minterms
+        best_pi = max((pi for m in uncovered for pi in chart[m]),
+                      key=lambda pi: (len(pi.minterms & uncovered),
+                                      -pi.num_literals(),
+                                      pi.pattern))
+        cover.add(best_pi)
+        uncovered -= best_pi.minterms
+    return cover
+
+
+def remove_redundant(cover, minterms):
+    """Drop every term whose minterms the other terms already cover."""
+    cover = sorted(cover, key=lambda pi: (-pi.num_literals(), pi.pattern))
+    minterms = set(minterms)
+    for pi in cover[:]:
+        if minterms <= set().union(*(p.minterms for p in cover if p != pi)):
+            cover.remove(pi)
+    return set(cover)
+
+
+def find_min_cover(chart, node_budget=200_000):
+    """
+    Find a minimum-cost cover of the prime implicant chart.
+    """
+    # initial greedy cover to get an upper bound on cost
+    best_cover = remove_redundant(greedy_cover(chart), set(chart))
+    best_cost = _cost(best_cover)
+    nodes = 0
+    out_of_budget = False
+
+    def search(chosen, uncovered):
+        nonlocal best_cover, best_cost, nodes, out_of_budget
+        nodes += 1
+        if nodes > node_budget:
+            out_of_budget = True
+            return
+        
         if _cost(chosen) >= best_cost:
             return
+    
         if not uncovered:
-            # Copy: chosen keeps changing as the search backtracks
-            best_cover, best_cost = chosen.copy(), _cost(chosen)
+            candidate = remove_redundant(chosen, set(chart))
+            candidate_cost = _cost(candidate)
+            if candidate_cost < best_cost:
+                best_cost = candidate_cost
+                best_cover = candidate
             return
 
-        # Fewest choices first keeps the search tree small
-        minterm = min(uncovered, key=lambda m: len(chart[m]))
-        for pi in chart[minterm]:
+        first_minterm = min(uncovered, key=lambda m: (len(chart[m]), m))
+        candidates = sorted(
+            chart[first_minterm],
+            key=lambda pi: (-len(pi.minterms & uncovered), pi.num_literals(), pi.pattern),
+        )
+        for pi in candidates:
             chosen.add(pi)
-            search(uncovered - pi.minterms, chosen)
+            remaining = uncovered - pi.minterms
+            search(chosen, remaining)
             chosen.remove(pi)
+            if out_of_budget:
+                return
 
-    search(set(chart), set())
-    return best_cover
+    search(set(), set(chart))
+    return remove_redundant(best_cover, set(chart)), not out_of_budget
 
 
-def minimize(num_vars, minterms, dont_cares, verbose=False):
+def minimize(num_vars, minterms, dont_cares, verbose=False, node_budget=200_000):
     """
     Minimize a Boolean function with Quine-McCluskey (Stages 2 and 3).
 
@@ -154,6 +204,7 @@ def minimize(num_vars, minterms, dont_cares, verbose=False):
     minterms:   rows where F = 1
     dont_cares: rows where F is unspecified
     verbose:    if True, print every merge level
+    node_budget: maximum number of nodes to explore in the search for a minimal cover
 
     Returns a dict:
         "prime_implicants": list of all PIs, sorted by pattern
@@ -162,6 +213,8 @@ def minimize(num_vars, minterms, dont_cares, verbose=False):
         "cost":             (terms, literals) of the cover
         "cost_before":      (terms, literals) of the unminimized SOP
                             (one term per minterm, num_vars literals each)
+        "proven_optimal":   True if the cover is guaranteed to be minimal,
+                            False if the search ran out of nodes before proving optimality
 
     Example: 4 vars, m = 0,1,2,5,6,7,8,9,10,14, d = 4,15
              -> cover ['--10', '-00-', '01--'], cost (3, 6), cost_before (10, 40)
@@ -173,7 +226,8 @@ def minimize(num_vars, minterms, dont_cares, verbose=False):
     covered_minterms = set()
     for pi in essential:
         covered_minterms.update(pi.minterms)
-    remaining_cover = find_min_cover(_remove_covered(chart, covered_minterms))
+    remaining_chart = _remove_covered(chart, covered_minterms)
+    remaining_cover, proven = find_min_cover(remaining_chart, node_budget)
 
     def by_pattern(pi):
         return pi.pattern
@@ -187,11 +241,5 @@ def minimize(num_vars, minterms, dont_cares, verbose=False):
         "cover": cover,
         "cost": _cost(cover),
         "cost_before": (num_minterms, num_minterms * num_vars),
+        "proven_optimal": proven,
     }
-
-def to_sop(cover, var_names):
-    """Convert a set of Implicant to a SOP string using the provided variable names."""
-    if not cover:
-        return "0"
-    terms = sorted(cover, key=lambda pi: pi.pattern)
-    return " + ".join(pi.to_expression(var_names) for pi in terms)
